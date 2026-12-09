@@ -146,31 +146,31 @@ class ProgressTracker {
   private currentRepo: string = "";
   private currentTask: string = "";
   private quietMode: boolean = false;
+  private unit: string = "repos";
 
   setQuietMode(quiet: boolean): void {
     this.quietMode = quiet;
   }
 
-  setTotal(total: number): void {
+  setTotal(total: number, unit: string = "repos"): void {
     this.totalRepos = total;
     this.completedRepos = 0;
+    this.unit = unit;
 
     if (this.quietMode) return;
 
-    // Create a multi-bar container
     this.multiBar = new cliProgress.MultiBar(
       {
         clearOnComplete: false,
         hideCursor: true,
-        format: "  {bar} | {percentage}% | {value}/{total} repos | {task}",
+        format: "  {bar} | {percentage}% | {value}/{total} {unit} | {task}",
         barCompleteChar: "\u2588",
         barIncompleteChar: "\u2591",
       },
       cliProgress.Presets.shades_classic
     );
 
-    // Create main progress bar
-    this.bar = this.multiBar.create(total, 0, { task: "Starting..." });
+    this.bar = this.multiBar.create(total, 0, { task: "Starting...", unit });
   }
 
   update(repoName: string, status: string): void {
@@ -181,18 +181,18 @@ class ProgressTracker {
 
     if (this.bar) {
       const truncatedRepo = repoName.length > 20 ? repoName.substring(0, 17) + "..." : repoName;
-      const truncatedTask = status.length > 30 ? status.substring(0, 27) + "..." : status;
-      this.bar.update(this.completedRepos, { task: `${truncatedRepo}: ${truncatedTask}` });
+      const truncatedTask = status.length > 35 ? status.substring(0, 32) + "..." : status;
+      this.bar.update(this.completedRepos, { task: `${truncatedRepo}: ${truncatedTask}`, unit: this.unit });
     }
   }
 
-  complete(repoName: string): void {
+  complete(label: string): void {
     this.completedRepos++;
 
     if (this.quietMode) return;
 
     if (this.bar) {
-      this.bar.update(this.completedRepos, { task: `${repoName} done` });
+      this.bar.update(this.completedRepos, { task: `${label} done`, unit: this.unit });
     }
   }
 
@@ -216,8 +216,8 @@ export function setQuietMode(quiet: boolean): void {
   progressTracker.setQuietMode(quiet);
 }
 
-export function initProgress(totalRepos: number): void {
-  progressTracker.setTotal(totalRepos);
+export function initProgress(total: number, unit: string = "repos"): void {
+  progressTracker.setTotal(total, unit);
 }
 
 export function updateRepoStatus(repoName: string, status: string): void {

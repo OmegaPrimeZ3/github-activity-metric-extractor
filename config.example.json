@@ -1,4 +1,29 @@
 {
+  "_authNote": "Set EITHER token (PAT) OR app (GitHub App) — not both. Delete or empty the one you are not using.",
+
+  "_patExample": {
+    "github": {
+      "token": "ghp_yourPersonalAccessTokenHere",
+      "organization": "YOUR_ORG_NAME",
+      "isEnterprise": false,
+      "enterpriseUrl": ""
+    }
+  },
+
+  "_appExample": {
+    "github": {
+      "token": "",
+      "organization": "YOUR_ORG_NAME",
+      "isEnterprise": false,
+      "enterpriseUrl": "",
+      "app": {
+        "appId": 123456,
+        "privateKeyPath": "./your-app-name.private-key.pem",
+        "installationId": 44332211
+      }
+    }
+  },
+
   "github": {
     "token": "YOUR_GITHUB_PERSONAL_ACCESS_TOKEN",
     "organization": "YOUR_ORG_NAME",

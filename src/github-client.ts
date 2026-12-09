@@ -1,5 +1,7 @@
+import { readFileSync } from "fs";
 import { Octokit } from "@octokit/rest";
-import type { Config, RepoInfo, RepoStats } from "./types.js";
+import { createAppAuth } from "@octokit/auth-app";
+import type { Config, GitHubAppConfig, RepoInfo, RepoStats, PRData } from "./types.js";
 
 const GITHUB_STANDARD_API_URL = "https://api.github.com";
 const MAX_RETRIES = 3;
@@ -28,11 +30,14 @@ function isRetryableError(error: unknown): boolean {
     ) {
       return true;
     }
-    // Rate limit errors
     if ("status" in error) {
       const status = (error as { status: number }).status;
-      if (status === 403 || status === 429 || status === 502 || status === 503 || status === 504) {
+      if (status === 429 || status === 502 || status === 503 || status === 504) {
         return true;
+      }
+      // 403 is only retryable when it's an actual rate limit, not a permissions/SSO error
+      if (status === 403) {
+        return message.includes("rate limit") || message.includes("secondary rate");
       }
     }
   }
@@ -57,23 +62,71 @@ export class GitHubApiError extends Error {
 
 export type ProgressCallback = (repoName: string, task: string) => void;
 
+function resolvePrivateKey(app: GitHubAppConfig): string {
+  if (app.privateKey) return app.privateKey;
+  if (app.privateKeyPath) return readFileSync(app.privateKeyPath, "utf-8");
+  throw new Error("GitHub App config requires either privateKey or privateKeyPath");
+}
+
 export class GitHubClient {
   private octokit: Octokit;
   private config: Config;
   private repoBranchCache: Map<string, string> = new Map();
+  private userDisplayNameCache: Map<string, string | null> = new Map();
   private onProgress: ProgressCallback | null = null;
   private rateLimitRemaining: number = 5000;
   private rateLimitReset: number = 0;
 
-  constructor(config: Config) {
+  constructor(config: Config, installationId?: number) {
     this.config = config;
-    this.octokit = new Octokit({
-      auth: config.github.token,
+    const baseUrl = getApiBaseUrl(config);
+    const requestOptions = { timeout: 30000 };
+
+    if (config.github.app) {
+      const privateKey = resolvePrivateKey(config.github.app);
+      const resolvedInstallationId = installationId ?? config.github.app.installationId;
+      if (!resolvedInstallationId) {
+        throw new Error(
+          "GitHub App auth requires installationId in config or pass it explicitly. " +
+            "Run with --resolve-installation to look it up automatically."
+        );
+      }
+      this.octokit = new Octokit({
+        authStrategy: createAppAuth,
+        auth: {
+          appId: config.github.app.appId,
+          privateKey,
+          installationId: resolvedInstallationId,
+        },
+        baseUrl,
+        request: requestOptions,
+      });
+    } else {
+      this.octokit = new Octokit({
+        auth: config.github.token,
+        baseUrl,
+        request: requestOptions,
+      });
+    }
+  }
+
+  // Discovers the installation ID for the configured org using app-level JWT auth.
+  // Only needed once — save the returned value in config as app.installationId.
+  static async resolveInstallationId(config: Config): Promise<number> {
+    if (!config.github.app) {
+      throw new Error("resolveInstallationId requires github.app to be configured");
+    }
+    const privateKey = resolvePrivateKey(config.github.app);
+    const appOctokit = new Octokit({
+      authStrategy: createAppAuth,
+      auth: { appId: config.github.app.appId, privateKey },
       baseUrl: getApiBaseUrl(config),
-      request: {
-        timeout: 30000, // 30 second timeout
-      },
+      request: { timeout: 30000 },
     });
+    const { data } = await appOctokit.request("GET /orgs/{org}/installation", {
+      org: config.github.organization,
+    });
+    return data.id;
   }
 
   setProgressCallback(callback: ProgressCallback): void {
@@ -198,17 +251,38 @@ export class GitHubClient {
     let page = 1;
 
     while (true) {
-      const response = await this.withRetry(
-        () =>
-          this.octokit.repos.listForOrg({
-            org: this.config.github.organization,
-            per_page: this.pageSize,
-            page,
-            type: "all",
-          }),
-        this.config.github.organization,
-        "fetching repositories"
-      );
+      let response;
+      try {
+        response = await this.withRetry(
+          () =>
+            this.octokit.repos.listForOrg({
+              org: this.config.github.organization,
+              per_page: this.pageSize,
+              page,
+              type: "all",
+            }),
+          this.config.github.organization,
+          "fetching repositories"
+        );
+      } catch (error) {
+        const status =
+          error instanceof GitHubApiError && "status" in error.originalError
+            ? (error.originalError as { status: number }).status
+            : error instanceof Error && "status" in error
+              ? (error as { status: number }).status
+              : 0;
+        if (status === 403) {
+          throw new Error(
+            `Access denied to organization "${this.config.github.organization}" (HTTP 403).\n` +
+              `  Possible causes:\n` +
+              `    - Token is missing required scopes (needs "repo" and "read:org")\n` +
+              `    - Organization enforces SAML SSO — authorize your token at:\n` +
+              `      https://github.com/settings/tokens\n` +
+              `  Original error: ${error instanceof GitHubApiError ? error.originalError.message : String(error)}`
+          );
+        }
+        throw error;
+      }
 
       if (response.data.length === 0) break;
 
@@ -234,10 +308,13 @@ export class GitHubClient {
     return repos;
   }
 
-  async getCommitCount(repoName: string, branch?: string): Promise<number> {
+  private async getCommitsAndContributors(
+    repoName: string,
+    branch: string
+  ): Promise<{ count: number; contributors: string[] }> {
     const { startDate, endDate } = this.config.dateRange;
-    const targetBranch = branch ?? await this.getDefaultBranch(repoName);
     let count = 0;
+    const contributors = new Set<string>();
     let page = 1;
 
     while (true) {
@@ -248,7 +325,7 @@ export class GitHubClient {
             this.octokit.repos.listCommits({
               owner: this.config.github.organization,
               repo: repoName,
-              sha: targetBranch,
+              sha: branch,
               since: new Date(startDate).toISOString(),
               until: new Date(endDate + "T23:59:59").toISOString(),
               per_page: this.pageSize,
@@ -260,18 +337,22 @@ export class GitHubClient {
 
         count += response.data.length;
 
+        for (const commit of response.data) {
+          const author = commit.author?.login ?? commit.commit.author?.email;
+          if (author) contributors.add(author);
+        }
+
         if (response.data.length < this.pageSize) break;
         page++;
       } catch (error: unknown) {
         if (error instanceof Error && "status" in error && (error as { status: number }).status === 409) {
-          // Empty repository
-          return 0;
+          return { count: 0, contributors: [] };
         }
         throw error;
       }
     }
 
-    return count;
+    return { count, contributors: Array.from(contributors) };
   }
 
   async getLinesOfCode(
@@ -471,52 +552,6 @@ export class GitHubClient {
     return count;
   }
 
-  async getContributors(repoName: string, branch?: string): Promise<string[]> {
-    const { startDate, endDate } = this.config.dateRange;
-    const targetBranch = branch ?? await this.getDefaultBranch(repoName);
-    const contributors = new Set<string>();
-    let page = 1;
-
-    while (true) {
-      try {
-        this.reportProgress(repoName, `fetching contributors (page ${page}, found ${contributors.size})...`);
-        const response = await this.withRetry(
-          () =>
-            this.octokit.repos.listCommits({
-              owner: this.config.github.organization,
-              repo: repoName,
-              sha: targetBranch,
-              since: new Date(startDate).toISOString(),
-              until: new Date(endDate + "T23:59:59").toISOString(),
-              per_page: this.pageSize,
-              page,
-            }),
-          repoName,
-          "fetching contributors"
-        );
-
-        if (response.data.length === 0) break;
-
-        for (const commit of response.data) {
-          const author = commit.author?.login ?? commit.commit.author?.email;
-          if (author) {
-            contributors.add(author);
-          }
-        }
-
-        if (response.data.length < this.pageSize) break;
-        page++;
-      } catch (error: unknown) {
-        if (error instanceof Error && "status" in error && (error as { status: number }).status === 409) {
-          return [];
-        }
-        throw error;
-      }
-    }
-
-    return Array.from(contributors);
-  }
-
   async getIssueStats(repoName: string): Promise<{ created: number; closed: number }> {
     const { startDate, endDate } = this.config.dateRange;
     const start = new Date(startDate);
@@ -625,6 +660,103 @@ export class GitHubClient {
     return count;
   }
 
+  async getPRsInRange(repoName: string, startDate: string, endDate: string): Promise<PRData[]> {
+    const start = new Date(startDate);
+    const end = new Date(endDate + "T23:59:59");
+    const results: PRData[] = [];
+    let page = 1;
+
+    while (true) {
+      this.reportProgress(repoName, `fetching PRs for metrics (page ${page}, found ${results.length})...`);
+      const response = await this.withRetry(
+        () =>
+          this.octokit.pulls.list({
+            owner: this.config.github.organization,
+            repo: repoName,
+            state: "all",
+            sort: "updated",
+            direction: "desc",
+            per_page: this.pageSize,
+            page,
+          }),
+        repoName,
+        "fetching PR details"
+      );
+
+      if (response.data.length === 0) break;
+
+      let shouldStop = false;
+      for (const pr of response.data) {
+        const updatedAt = new Date(pr.updated_at);
+        if (updatedAt < start) {
+          shouldStop = true;
+          break;
+        }
+
+        const createdAt = new Date(pr.created_at);
+        const closedAt = pr.closed_at ? new Date(pr.closed_at) : null;
+
+        if (
+          (createdAt >= start && createdAt <= end) ||
+          (closedAt !== null && closedAt >= start && closedAt <= end)
+        ) {
+          results.push({
+            number: pr.number,
+            repo: repoName,
+            author: pr.user?.login ?? "unknown",
+            createdAt: pr.created_at,
+            closedAt: pr.closed_at ?? null,
+            mergedAt: pr.merged_at ?? null,
+            reviewCycles: null,
+          });
+        }
+      }
+
+      if (shouldStop || response.data.length < this.pageSize) break;
+      page++;
+    }
+
+    return results;
+  }
+
+  async getPRReviewCycles(repoName: string, prNumber: number): Promise<number | null> {
+    // checkRateLimit proactively pauses when quota is low, preventing 429s.
+    // We skip withRetry here — each 504 takes ~11 s to return from GitHub's servers,
+    // so retrying 3× per PR would multiply the cost by 3 for every failing call.
+    // Instead we return null immediately on any error; the PR still appears in
+    // opened/closed/time metrics and only avgCycles is omitted for that entry.
+    await this.checkRateLimit(repoName);
+    try {
+      const response = await this.octokit.pulls.listReviews({
+        owner: this.config.github.organization,
+        repo: repoName,
+        pull_number: prNumber,
+        per_page: this.pageSize,
+      });
+      this.updateRateLimit(
+        response.headers as { "x-ratelimit-remaining"?: string; "x-ratelimit-reset"?: string }
+      );
+      return response.data.filter((r) => r.state === "CHANGES_REQUESTED").length;
+    } catch {
+      return null;
+    }
+  }
+
+  async getUserDisplayName(login: string): Promise<string | null> {
+    if (this.userDisplayNameCache.has(login)) {
+      return this.userDisplayNameCache.get(login)!;
+    }
+    try {
+      const response = await this.octokit.users.getByUsername({ username: login });
+      const name = response.data.name ?? null;
+      this.userDisplayNameCache.set(login, name);
+      return name;
+    } catch {
+      this.userDisplayNameCache.set(login, null);
+      return null;
+    }
+  }
+
   async getRepoStats(repoInfo: RepoInfo): Promise<RepoStats> {
     const { name: repoName, isArchived } = repoInfo;
 
@@ -687,15 +819,19 @@ export class GitHubClient {
       }
     };
 
-    // Fetch all stats in parallel for better performance
+    // Fetch all stats in parallel for better performance.
+    // getCommitsAndContributors does one paginated pass for both commit count and contributor list,
+    // halving the listCommits API calls compared to fetching them separately.
     this.reportProgress(repoName, "fetching stats...");
-    const [commits, lines, pullRequests, contributorsList, releases] = await Promise.all([
-      safe(() => this.getCommitCount(repoName, branch), 0),
+    const [commitData, lines, pullRequests, releases] = await Promise.all([
+      safe(() => this.getCommitsAndContributors(repoName, branch), { count: 0, contributors: [] }),
       safe(() => this.getLinesOfCode(repoName, branch), { added: 0, deleted: 0 }),
       safe(() => this.getPullRequestCount(repoName, branch), 0),
-      safe(() => this.getContributors(repoName, branch), []),
       safe(() => this.getReleaseCount(repoName), 0),
     ]);
+
+    const commits = commitData.count;
+    const contributorsList = commitData.contributors;
 
     this.reportProgress(repoName, isArchived ? "complete (archived)" : "complete");
 

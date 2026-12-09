@@ -27,12 +27,18 @@ A Node.js/TypeScript utility that connects to GitHub and extracts activity metri
 - Supports filtering repositories (include/exclude lists)
 - Progress indicator during analysis
 - Command-line date overrides
+- Multiple output formats (table, JSON, CSV, Markdown) with optional file output
+- Per-contributor breakdown (`--by-user`)
+- PR metrics by engineer and month (`--pr-metrics`)
+- Period-over-period comparison (`--compare`)
+- Dry-run mode to preview scope without API calls
+- Authentication via Personal Access Token or GitHub App
 
 ## Prerequisites
 
 - **Node.js**: Version 22.x or higher (LTS recommended - v22.x or v24.x)
 - **Yarn**: Version 1.22.x or higher (`npm install -g yarn`)
-- **GitHub Personal Access Token**: With appropriate permissions
+- **GitHub authentication**: a Personal Access Token **or** a GitHub App (see below)
 
 ### Creating a GitHub Personal Access Token
 
@@ -99,14 +105,44 @@ Edit `config.json` with your settings:
 }
 ```
 
+### GitHub App Authentication
+
+Instead of a PAT you can authenticate as a GitHub App, which has higher rate limits. Set **either** `github.token` **or** `github.app`, not both:
+
+```json
+{
+  "github": {
+    "token": "",
+    "organization": "your-org-name",
+    "isEnterprise": false,
+    "app": {
+      "appId": 123456,
+      "privateKeyPath": "./your-app-name.private-key.pem",
+      "installationId": 44332211
+    }
+  }
+}
+```
+
+If you don't know the `installationId`, set `appId` and `privateKeyPath`, then run:
+
+```bash
+yarn start --resolve-installation
+```
+
+> **Note**: Keep the `.pem` private key out of version control (`*.pem` is in `.gitignore`).
+
 ### Configuration Options
 
 | Option | Description | Required |
 |--------|-------------|----------|
-| `github.token` | Your GitHub Personal Access Token | Yes |
+| `github.token` | Your GitHub Personal Access Token (not needed with `github.app`) | Yes, unless using `github.app` |
 | `github.organization` | The GitHub organization name to analyze | Yes |
 | `github.isEnterprise` | Set to `true` for GitHub Enterprise Server | Yes |
 | `github.enterpriseUrl` | Your GitHub Enterprise Server URL (only used when `isEnterprise` is `true`) | No |
+| `github.app.appId` | GitHub App ID (use instead of `token`) | No |
+| `github.app.privateKeyPath` | Path to the GitHub App private key `.pem` | No |
+| `github.app.installationId` | GitHub App installation ID (find with `--resolve-installation`) | No |
 | `dateRange.startDate` | Start date for analysis (YYYY-MM-DD) | Yes |
 | `dateRange.endDate` | End date for analysis (YYYY-MM-DD) | Yes |
 | `options.excludeRepos` | Array of repository names to skip | No |
@@ -230,6 +266,14 @@ yarn start [options]
 | `--config <path>` | Path to a custom config file | `--config ./my-config.json` |
 | `--start <date>` | Override start date | `--start 2024-06-01` |
 | `--end <date>` | Override end date | `--end 2024-06-30` |
+| `--format <format>` | Output format: `table` (default), `json`, `csv`, `markdown` | `--format json` |
+| `--output`, `-o <file>` | Write output to a file instead of stdout | `-o report.json` |
+| `--dry-run` | Show what would be analyzed without making API calls | `--dry-run` |
+| `--by-user` | Break down metrics by contributor | `--by-user` |
+| `--pr-metrics` | PR metrics by engineer and month (opened, closed, avg time to close, avg review cycles) | `--pr-metrics` |
+| `--skip-review-cycles` | With `--pr-metrics`, skip per-PR review API calls (faster; omits avg cycles) | `--skip-review-cycles` |
+| `--compare <s1 e1 s2 e2>` | Compare two date ranges | `--compare 2024-01-01 2024-06-30 2024-07-01 2024-12-31` |
+| `--resolve-installation` | Print the GitHub App installation ID for the org, then exit | `--resolve-installation` |
 | `--help` | Display help message | `--help` |
 
 ### Examples
@@ -247,6 +291,34 @@ yarn start --config /path/to/production-config.json
 **Combine options:**
 ```bash
 yarn start --config ./config-prod.json --start 2024-01-01 --end 2024-03-31
+```
+
+**Write JSON, CSV, or Markdown reports:**
+```bash
+yarn start --format json --output report.json
+yarn start --format csv -o metrics.csv
+yarn start --format markdown -o report.md
+```
+
+**Preview scope without API calls:**
+```bash
+yarn start --dry-run
+```
+
+**Per-contributor breakdown:**
+```bash
+yarn start --by-user --format json -o users.json
+```
+
+**PR metrics by engineer and month:**
+```bash
+yarn start --pr-metrics --format csv -o pr-metrics.csv
+yarn start --pr-metrics --skip-review-cycles
+```
+
+**Compare two periods:**
+```bash
+yarn start --compare 2024-01-01 2024-06-30 2024-07-01 2024-12-31
 ```
 
 ## Output
@@ -362,7 +434,7 @@ For large organizations (100+ repos), consider:
 
 ## Security Notes
 
-- **Never commit `config.json`** to version control (it's in `.gitignore`)
+- **Never commit `config.json`** or GitHub App `*.pem` private keys to version control (both are in `.gitignore`)
 - Use environment-specific config files for different environments
 - Rotate your GitHub token periodically
 - Use tokens with minimal required scopes

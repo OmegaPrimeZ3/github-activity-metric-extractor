@@ -10,6 +10,9 @@ config.json
 .env.local
 .env.*.local
 
+# Private keys (e.g. GitHub App)
+*.pem
+
 # IDE
 .vscode/
 .idea/

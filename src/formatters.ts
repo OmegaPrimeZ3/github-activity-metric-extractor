@@ -1,5 +1,5 @@
 import { writeFileSync } from "fs";
-import type { TotalStats, RepoStats, OutputOptions, UserStats, ComparisonStats } from "./types.js";
+import type { TotalStats, RepoStats, OutputOptions, UserStats, ComparisonStats, EngineerMonthStats } from "./types.js";
 
 export function formatNumber(num: number): string {
   return num.toLocaleString();
@@ -395,6 +395,126 @@ export function formatComparisonAsTable(comparison: ComparisonStats): void {
 
 function padRight(str: string, length: number): string {
   return str.padEnd(length);
+}
+
+// Engineer-month PR metric formatters
+
+export function formatEngineerMonthAsJson(
+  stats: EngineerMonthStats[],
+  startDate: string,
+  endDate: string
+): string {
+  return JSON.stringify(
+    {
+      metadata: {
+        dateRange: { startDate, endDate },
+        generatedAt: new Date().toISOString(),
+        engineerCount: new Set(stats.map((s) => s.username)).size,
+        note: "avgCycles counts CHANGES_REQUESTED review events per PR",
+      },
+      data: stats,
+    },
+    null,
+    2
+  );
+}
+
+export function formatEngineerMonthAsCsv(stats: EngineerMonthStats[]): string {
+  const headers = ["Engineer", "Name", "Month", "PRs Opened", "PRs Closed", "Avg Time to Close (hrs)", "Avg Cycles"];
+  const rows = [headers.join(",")];
+
+  for (const s of stats) {
+    rows.push(
+      [
+        escapeCsvField(s.username),
+        escapeCsvField(s.displayName ?? ""),
+        s.month,
+        s.prsOpened,
+        s.prsClosed,
+        s.avgTimeToCloseHours ?? "",
+        s.avgCycles ?? "",
+      ].join(",")
+    );
+  }
+
+  return rows.join("\n");
+}
+
+export function formatEngineerMonthAsMarkdown(
+  stats: EngineerMonthStats[],
+  startDate: string,
+  endDate: string
+): string {
+  const lines: string[] = [];
+  const engineerCount = new Set(stats.map((s) => s.username)).size;
+
+  lines.push("# PR Metrics by Engineer & Month");
+  lines.push("");
+  lines.push(`**Date Range:** ${startDate} to ${endDate}`);
+  lines.push(`**Generated:** ${new Date().toISOString()}`);
+  lines.push(`**Engineers:** ${engineerCount}`);
+  lines.push(`**Note:** Avg Cycles = average number of CHANGES_REQUESTED review events per closed PR`);
+  lines.push("");
+  lines.push("| Engineer | Name | Month | PRs Opened | PRs Closed | Avg Close (hrs) | Avg Cycles |");
+  lines.push("|----------|------|-------|------------|------------|-----------------|------------|");
+
+  for (const s of stats) {
+    lines.push(
+      `| ${s.username} | ${s.displayName ?? ""} | ${s.month} | ${s.prsOpened} | ${s.prsClosed} | ${s.avgTimeToCloseHours !== null ? s.avgTimeToCloseHours.toFixed(1) : "—"} | ${s.avgCycles !== null ? s.avgCycles.toFixed(1) : "—"} |`
+    );
+  }
+
+  return lines.join("\n");
+}
+
+export function formatEngineerMonthAsTable(
+  stats: EngineerMonthStats[],
+  startDate: string,
+  endDate: string
+): void {
+  const divider = "═".repeat(110);
+  const thinDivider = "─".repeat(110);
+  const engineerCount = new Set(stats.map((s) => s.username)).size;
+
+  console.log("\n" + divider);
+  console.log("                         PR METRICS BY ENGINEER & MONTH");
+  console.log(divider);
+  console.log(`  Date Range: ${startDate} to ${endDate}`);
+  console.log(`  Engineers: ${engineerCount}   Rows: ${stats.length}`);
+  console.log(divider + "\n");
+
+  console.log(
+    "  " +
+      padRight("Engineer", 20) +
+      padRight("Name", 24) +
+      padRight("Month", 10) +
+      padRight("Opened", 9) +
+      padRight("Closed", 9) +
+      padRight("Avg Close (hrs)", 18) +
+      padRight("Avg Cycles", 12)
+  );
+  console.log("  " + thinDivider);
+
+  for (const s of stats) {
+    const login = s.username.length > 18 ? s.username.substring(0, 15) + "..." : s.username;
+    const display = s.displayName
+      ? s.displayName.length > 22
+        ? s.displayName.substring(0, 19) + "..."
+        : s.displayName
+      : "";
+    console.log(
+      "  " +
+        padRight(login, 20) +
+        padRight(display, 24) +
+        padRight(s.month, 10) +
+        padRight(s.prsOpened.toString(), 9) +
+        padRight(s.prsClosed.toString(), 9) +
+        padRight(s.avgTimeToCloseHours !== null ? s.avgTimeToCloseHours.toFixed(1) : "—", 18) +
+        padRight(s.avgCycles !== null ? s.avgCycles.toFixed(1) : "—", 12)
+    );
+  }
+
+  console.log("\n" + divider + "\n");
 }
 
 // Output to file or console

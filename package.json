@@ -23,6 +23,7 @@
   "license": "ISC",
   "description": "GitHub Activity Metric Extractor - extracts commits, lines of code, PRs, and other activity metrics from GitHub organizations",
   "dependencies": {
+    "@octokit/auth-app": "^8.2.0",
     "@octokit/rest": "^22.0.1",
     "@types/node": "^22.0.0",
     "cli-progress": "^3.12.0",
