@@ -1,4 +1,5 @@
-import { writeFileSync } from "fs";
+import { mkdirSync, writeFileSync } from "fs";
+import { basename, join } from "path";
 import type { TotalStats, RepoStats, OutputOptions, UserStats, ComparisonStats, EngineerMonthStats } from "./types.js";
 
 export function formatNumber(num: number): string {
@@ -517,11 +518,17 @@ export function formatEngineerMonthAsTable(
   console.log("\n" + divider + "\n");
 }
 
+// All file output is written under ./output (gitignored); any directory in the
+// requested path is dropped and only the file name is used.
+export const OUTPUT_DIR = "output";
+
 // Output to file or console
 export function writeOutput(content: string, outputFile?: string): void {
   if (outputFile) {
-    writeFileSync(outputFile, content, "utf-8");
-    console.log(`  Output written to: ${outputFile}`);
+    mkdirSync(OUTPUT_DIR, { recursive: true });
+    const target = join(OUTPUT_DIR, basename(outputFile));
+    writeFileSync(target, content, "utf-8");
+    console.log(`  Output written to: ${target}`);
   } else {
     console.log(content);
   }

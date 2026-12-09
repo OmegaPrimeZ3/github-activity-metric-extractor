@@ -749,7 +749,7 @@ function printUsage(): void {
     --start <date>          Override start date (YYYY-MM-DD)
     --end <date>            Override end date (YYYY-MM-DD)
     --format <format>       Output format: table, json, csv, markdown (default: table)
-    --output, -o <file>     Write output to file instead of stdout
+    --output, -o <file>     Write output to a file in ./output (name only; directories ignored)
     --dry-run                Show what would be analyzed without making API calls
     --by-user                Show metrics broken down by contributor
     --pr-metrics             Show PR metrics by engineer & month (opened, closed,

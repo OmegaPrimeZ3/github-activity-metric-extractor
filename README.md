@@ -267,7 +267,7 @@ yarn start [options]
 | `--start <date>` | Override start date | `--start 2024-06-01` |
 | `--end <date>` | Override end date | `--end 2024-06-30` |
 | `--format <format>` | Output format: `table` (default), `json`, `csv`, `markdown` | `--format json` |
-| `--output`, `-o <file>` | Write output to a file instead of stdout | `-o report.json` |
+| `--output`, `-o <file>` | Write output to a file under `./output/` (gitignored). Only the file name is used; any directory is ignored | `-o report.json` |
 | `--dry-run` | Show what would be analyzed without making API calls | `--dry-run` |
 | `--by-user` | Break down metrics by contributor | `--by-user` |
 | `--pr-metrics` | PR metrics by engineer and month (opened, closed, avg time to close, avg review cycles) | `--pr-metrics` |

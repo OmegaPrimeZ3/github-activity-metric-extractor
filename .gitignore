@@ -13,6 +13,9 @@ config.json
 # Private keys (e.g. GitHub App)
 *.pem
 
+# Generated report output
+output/
+
 # IDE
 .vscode/
 .idea/
